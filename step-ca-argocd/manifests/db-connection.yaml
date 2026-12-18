@@ -1,0 +1,14 @@
+# 既存のConfigMapと内容を一致させてから同期してください。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: step-ca-db-connection
+data:
+  # 要変更: 既存ConfigMapと同じ接続情報を指定
+  PGHOST: '192.168.1.36'
+  PGPORT: '5433'
+  PGDATABASE: 'stepca_gitops'
+  PGUSER: 'stepca_gitops'
+  PGSSLMODE: 'disable'
+  PGCONNECT_TIMEOUT: '10'
+  PGAPPNAME: step-ca

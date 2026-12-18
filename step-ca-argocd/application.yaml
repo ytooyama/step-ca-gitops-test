@@ -1,0 +1,23 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: step-ca
+  # 要変更: Argo CDがApplicationを監視するnamespace
+  namespace: openshift-gitops
+  # finalizerは意図的に設定しません。Application削除時の連鎖削除を避けます。
+spec:
+  # 要変更: 利用可能なAppProject名
+  project: default
+  source:
+    # 要変更: 登録済みGitリポジトリURL
+    repoURL: https://github.com/ytooyama/step-ca-gitops-test.git
+    # 要変更: 利用するブランチ、タグまたはコミット
+    targetRevision: main
+    # 要変更: Gitリポジトリのルートからmanifestsまでのパス
+    path: step-ca-argocd/manifests
+  destination:
+    # 要変更: 対象クラスター。Argo CDと同じ場合の例
+    server: https://kubernetes.default.svc
+    # 要変更: 既存step-caのnamespace
+    namespace: test
+  # 手動同期。自動同期・自動prune・self-healは設定しません。

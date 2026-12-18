@@ -1,0 +1,134 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: step-ca
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: step-ca
+  template:
+    metadata:
+      labels:
+        app: step-ca
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: initialize-ca
+          # 要変更: 両方に既存環境と同じイメージを指定
+          image: docker.io/smallstep/step-ca:0.30.2
+          imagePullPolicy: Always
+          command: [/bin/sh, -ec]
+          args:
+            - |
+              umask 077
+              if [ -f "$STEPPATH/.initialized" ]; then
+                test -s "$STEPPATH/config/ca.json"
+                test -s "$STEPPATH/certs/root_ca.crt"
+                test -s "$STEPPATH/secrets/intermediate_ca_key"
+                jq -e '.db.type == "postgresql"' "$STEPPATH/config/ca.json" >/dev/null
+                exit 0
+              fi
+              if [ -d "$STEPPATH" ]; then
+                echo 'Incomplete CA initialization detected; inspect PVC before retrying.' >&2
+                exit 1
+              fi
+              step ca init --deployment-type standalone \
+                --name 'PostgreSQL Demo CA' \
+                --dns "step-ca,step-ca.${POD_NAMESPACE}.svc,localhost" \
+                --address :9000 --provisioner demo-admin \
+                --password-file /passwords/ca-password \
+                --provisioner-password-file /passwords/provisioner-password
+              jq '.db = {"type": "postgresql"}' "$STEPPATH/config/ca.json" > "$STEPPATH/config/ca.json.tmp"
+              mv "$STEPPATH/config/ca.json.tmp" "$STEPPATH/config/ca.json"
+              touch "$STEPPATH/.initialized"
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef: {fieldPath: metadata.namespace}
+            - {name: STEPPATH, value: /home/step/pki}
+            - {name: HOME, value: /tmp}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          volumeMounts:
+            - {name: data, mountPath: /home/step}
+            - {name: passwords, mountPath: /passwords, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      containers:
+        - name: step-ca
+          # 要変更: initContainerと同じイメージ
+          image: docker.io/smallstep/step-ca:0.30.2
+          imagePullPolicy: Always
+          # 元バイナリのfile capabilityを引き継がず、9000番で実行する。
+          command: [/bin/sh, -ec]
+          args:
+            - |
+              umask 077
+              cp /usr/local/bin/step-ca /tmp/step-ca
+              chmod 0755 /tmp/step-ca
+              exec /tmp/step-ca /home/step/pki/config/ca.json --password-file /passwords/ca-password
+          env:
+            - {name: STEPPATH, value: /home/step/pki}
+            - {name: HOME, value: /tmp}
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef: {name: step-ca-db, key: password}
+          envFrom:
+            - configMapRef: {name: step-ca-db-connection}
+          ports:
+            - {name: https, containerPort: 9000}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          startupProbe:
+            httpGet: {path: /health, port: https, scheme: HTTPS}
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /health, port: https, scheme: HTTPS}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /health, port: https, scheme: HTTPS}
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+          volumeMounts:
+            - {name: data, mountPath: /home/step}
+            - {name: passwords, mountPath: /passwords, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: step-ca-data
+        - name: passwords
+          secret:
+            secretName: step-ca-passwords
+            defaultMode: 0440
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: step-ca
+spec:
+  selector:
+    app: step-ca
+  ports:
+    - {name: https, port: 9000, targetPort: https}
